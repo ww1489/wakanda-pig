@@ -99,7 +99,7 @@ wakanda-pig/
 - `pigadapter` 是唯一直接导入 PiG 的本地包。它通过 `coding` 管理会话，在包内使用 SDK 签名所需的 `agent` 和 `ai` 类型，不实例化底层 `agent.Agent`，不自行请求模型。它不导入 `wakanda`，不持有任务数据库，不决定授权策略。
 - 适配器只暴露自己的会话参数、执行句柄和更新类型。禁止通过类型别名、导出字段、方法签名、共享包或上层回调绕过分层。上层读取事件并向下提交决定，事件返回不需要反向导入。
 
-Go 的 `internal` 规则不能强制同级包的引用方向。实施时在持续集成中用 `go list -json ./...` 检查 `Imports`、`TestImports` 和 `XTestImports`，包含子包。检查本仓库内的依赖路径，禁止通过辅助包绕过相邻层。另查适配器的导出类型和方法签名，防止调用者必须认识 SDK 类型。
+Go 的 `internal` 规则不能强制同级包的引用方向。实施时在持续集成中分别运行 `go list -json ./...` 和 `go list -json -tags=automation,mygo_nowebview ./...`。检查各包及子包的 `Imports`、`TestImports` 和 `XTestImports`，沿本仓库内的依赖路径查找绕过相邻层的辅助包。另查适配器的导出类型和方法签名，防止调用者必须认识 SDK 类型。
 
 桌面通过进程内 Go 方法和通道与后端交互，不使用 WebView、本地 HTTP 或 RPC。上游 `coding` 可以传递依赖终端相关代码，应用不启动 TUI 或 PiG CLI 子进程。
 
@@ -137,13 +137,23 @@ Go 的 `internal` 规则不能强制同级包的引用方向。实施时在持�
 
 `pigadapter` 为每个活跃会话独立创建带明确 `CWD` 的 `AgentSessionServices`、`coding.Runtime` 和 `coding.Session`。同一会话的 `Session.Send` 串行运行。每次执行有独立的取消上下文、事件订阅和待答通道。普通 `Runtime` 可能复用扩展执行器，因此不作为多个并发会话的共享对象。
 
-同一账号下只共享 SDK 明确支持注入的 `ModelRuntime`，由账号级服务容器持有。它负责模型目录和认证。会话服务借用它，但不负责关闭它。不同账号分别使用专属 `AgentDir` 和模型资源。会话设置不写全局默认模型。无运行、无待答请求且事件已处理完的空闲会话可被回收，之后通过 SDK 重开。
+同一账号下只共享 SDK 明确支持注入的 `ModelRuntime`，由账号级服务容器持有。它负责模型目录和认证。会话服务借用它，但不负责关闭它。不同账号分别使用专属 `AgentDir` 和模型资源。会话设置不写全局默认模型。
+
+### 一个会话、一份日志都只能有一个写入者
+
+`tasks` 的唯一索引只能防止重复启动任务。打开历史、修改模型、切换版本也可能写日志。`wakanda` 在进程内按全局 `SessionID` 和实际日志文件登记同一个持有者，覆盖打开、使用、重建和关闭全过程。
+
+1. **打开已有会话。** 先占用会话 ID。同一账号、项目和会话的并发打开共享一次结果，归属冲突则拒绝。`pigadapter` 根据 SDK 摘要验证目录和日志路径，取得文件身份。`wakanda` 在打开可写句柄前登记路径和文件身份。Windows 大小写差异、目录联接、符号链接和硬链接不能让同一文件登记两次。
+2. **创建会话。** 普通会话先占用分配的 ID。Fork 在独立管理器生成新 ID 后立即登记，不能复用来源的写入权。新会话和空白 Fork 可能还没有文件。取得目标路径后先登记规范路径，文件生成后再核对并补登记实际身份。已存在但无法验证的文件不能当作空白日志。
+3. **交付和释放。** `pigadapter` 用 `Session.ID()`、`CWD()` 和 `Path()` 复核实际打开的对象。发现冲突时不交付句柄。打开失败先清理本次创建的资源，再撤销自己的登记。更换句柄时保留登记，先关旧句柄再建新句柄。最终关闭完成后，只有原持有者可以释放登记，迟到的关闭操作不能移除后来者。
+
+登记锁只保护内存中的归属和状态变化。读取文件身份、调用 SDK、等待另一次打开完成都在锁外进行。运行名额和常驻会话句柄的容量分开管理，回收条件见第 9 节。
 
 ### 哪些数据落盘
 
-1. **Wakanda 的 `workspace.db`。** SQLite 保存项目、会话索引、Fork 来源、所选版本、独立任务的状态和回执。仅等待执行名额的任务保留一次启动所需的输入与参数，确认结算后移除正文。没有会话内的消息顺序、优先级或重排表。
+1. **Wakanda 的 `workspace.db`。** SQLite 保存项目与账号的关联、会话索引、Fork 来源、所选版本、独立任务的状态和回执。只为独立任务暂存一次启动所需的输入与参数，确认结算后移除正文。没有会话内的消息顺序、优先级或重排表。
 2. **PiG 的会话日志。** SDK 唯一负责写入用户消息、助手回复、工具记录和分支。应用通过 SDK 读取，不解析或改写 JSONL。`AgentDir` 使用应用专属的用户本机数据目录，认证内容不进入 `workspace.db`。
-3. **进程内存。** PiG 持有未消费的 Steering 和 FollowUp。Wakanda 只保留显示快照、运行内去重回执、草稿、流式正文和审批票据。待处理输入不承诺跨重启送达，不自动重放。诊断日志不写提示词、令牌或原始工具输出。`appearance.json` 由外观模块维护。
+3. **进程内存。** PiG 持有未消费的 Steering 和 FollowUp。Wakanda 在内存中维护句柄归属、运行内去重回执、审批票据和登录提示。窗口中的草稿、流式正文和快照不作为历史存储。待处理输入不承诺跨重启送达，不自动重放。诊断日志不写提示词、令牌或原始工具输出。`appearance.json` 由外观模块维护。
 
 ## 5. 会话内由 PiG 处理输入，跨会话由 Wakanda 分配名额
 
@@ -154,14 +164,32 @@ Go 的 `internal` 规则不能强制同级包的引用方向。实施时在持�
 - **投递状态。** `queued` 只表示 SDK 已接收，`handled` 表示输入处理器已消费，无需再次发送。通过 `QueueUpdateEvent` 更新两类待处理文本，用 `GetSteeringMessages()` 和 `GetFollowUpMessages()` 重建快照。队列通知可能早于模型收到输入。只把 SDK 已记录的消息显示为历史，不按文本匹配去重。
 - **状态变化。** 在等待名额、准备、停止、切换版本或收尾时保留新草稿。检查目标运行仍有效且 `Session.IsStreaming()` 为真才允许追加。旧运行失效时提示重新确认，不把追加降级为新任务。空闲调用 `FollowUp` 也可能返回 `queued`，却不会自动启动模型。
 
-`pigadapter` 不持锁等待 `Send`，否则无法追加或停止。每次执行单独控制追加入口，按 `RequestID` 合并重复点击。收尾时关闭入口，等已开始的追加返回，再核对 SDK 待处理输入。回调只发布快照，不在回调中调用清理或等待审批。SDK 决定输入优先级和每次消费的条数。
+### 追加与收尾如何互斥
+
+`wakanda` 按 `RunRef` 找到这一次的 `Execution`。每个执行句柄有自己的追加入口、在途计数和 `RequestID` 回执，补充与追问共用这一套记录。
+
+1. 在短锁内核对目标运行和入口状态，只有新请求才登记并增加在途计数。相同 ID 和相同输入在锁外等原回执，改变输入或投递方式则拒绝。
+2. 解锁后检查 `Session.IsStreaming()`，仅在仍执行时调用 `Steer` 或 `FollowUp`。无论返回成功、失败还是运行已结束，都在锁内记录结果并减去在途计数。流式状态检查与 SDK 接收并非原子操作，最终仍须检查残留输入。
+3. 停止或自然结束时先在同一把锁下关闭入口，再在锁外等在途调用结束。此后不能增加计数。完成收尾后，下次运行才能使用这个会话。
+
+持有应用或执行状态锁时，不调用 SDK、不读写磁盘、不通知界面，也不等待外部结果。`Steer`、`FollowUp` 和 `ClearQueue` 都可能在返回前同步触发 `QueueUpdateEvent`。若调用者持锁，监听器再次取同一把锁就会死锁。监听器只复制事件并通知读取方，不能等待审批或执行清理。SDK 决定输入优先级和每次消费的条数。
 
 ### 独立任务的启动与结算
 
 1. **受理。** 每个会话最多保留一个等待或执行中的独立任务。相同 `origin_id + request_id` 和内容返回原回执，内容不同则拒绝。并行任务在一个事务内创建子会话索引和任务，按来源会话去重。普通发送若与另一窗口操作冲突，保留草稿，不能偷偷转为追问。
 2. **分配名额。** 在有等待任务的项目间轮转，再选择项目中等待最久的会话。建议默认允许四个会话同时执行，可配置，不是 SDK 限制。等待审批的任务仍占用原名额。追加、审批和停止不需要新名额。
 3. **领取。** 在短事务中把 `waiting` 条件更新为 `claimed`，同时生成 `RunID`。只有命中一行的执行器获得资格。开始前核对项目、模型、历史位置和权限上限。把 `claimed` 更新为 `running` 并提交后才可改变历史位置或发送。不能持有数据库事务等待模型或用户。
-4. **结算。** `pigadapter` 等待 `Send` 返回、`WaitForIdle` 和 `FlushEvents` 完成。回收尚未消费的输入后，发出一次最终结果并关闭更新通道。无法确认收尾时标为结果不明，不复用会话实例。`wakanda` 按 `TaskID + RunID` 提交唯一终态，再释放名额。一次执行可包含多次模型请求、工具调用和追问。
+4. **结算。** `pigadapter` 在 `Send` 返回后完成下文的收尾，发出一次最终结果并关闭更新通道。`wakanda` 按 `TaskID + RunID` 条件提交终态。只有工作协程退出后才能释放名额。若终态提交失败，释放名额前还须暂停该会话的写操作。一次执行可以包含多次模型请求、工具调用和追问。
+
+### 分开报告执行结果和保存结果
+
+窗口分别回答“任务做完了吗”和“重新打开还能看到吗”。例如，回答已生成但写入日志失败，窗口保留回答供复制，同时提示“历史可能未保存”。不能把它显示成一次可以直接重试的发送失败。
+
+- **输入是否已接收。** 受理事务失败就不启动。受理后若能确认尚未调用模型、执行工具或消费输入，退回原稿。追加返回 `handled` 表示处理器已消费，不能因缺少模型事件而重发。仅凭没有收到开始事件，无法判定输入未处理。
+- **执行结果。** `pigadapter` 只看本次运行的事件和消息，结合 Go 错误、最后一条助手消息的 `StopReason`、脱敏后的 `ErrorMessage` 和取消结果，区分完成、截断、失败、已停止与结果不明。即使 `err == nil`，`StopReason == "error"` 也表示模型失败。工具报错由模型继续处理，不直接判整次任务失败。停止保留已有输出。
+- **保存结果。** `pigadapter` 报告 PiG 日志写入异常，`wakanda` 另查 SQLite 事务是否提交。`AgentSettledEvent` 和 `FlushEvents` 都不能证明历史已落盘。只有明确的写入错误才归因于存储。SQLite 终态提交失败提示“状态未能保存”，PiG 日志写入失败提示“历史可能未保存”。两种情况可同时出现。
+
+任一保存异常都暂停该会话的发送、编辑、版本变更、Fork 和其他写操作。保留当前可见内容，待原执行退出后重新打开，核对 SDK 历史和任务记录。历史写入异常或执行结果不明时，任务记为 `uncertain`，由用户核对后恢复。数据库暂不可写时先在内存中阻止新操作，重启按最后一次已提交的状态恢复。SQLite 和 PiG 日志没有共同事务，不能保证重试不会重复产生外部副作用。
 
 ### 可以验证的存储约束
 
@@ -194,17 +222,17 @@ CREATE UNIQUE INDEX one_open_task_per_session ON tasks(session_id)
 
 ### 主动停止和崩溃恢复
 
-- **停止运行。** `wakanda` 核对 `RunID`，标为 `cancelling` 并撤销未决票据。`Execution.Stop()` 先禁止新追加和工具放行，等已开始的追加返回，再调用 `Session.ClearQueue()` 取回还未消费的用户输入，随后取消上下文并调用 `Session.RequestAbort()`。不能只取消上下文。
-- **收尾。** `Send` 返回且会话空闲后再次核对待处理输入，清理残留并刷新事件。取回的文本标为“未处理”，供用户手动复制，不自动重发，不覆盖草稿。清理和消费可能并发，已写入历史的输入以 SDK 为准。停止不回滚文件操作。旧执行的停止请求不能影响新运行。
+- **停止运行。** `wakanda` 核对 `RunRef`，标为 `cancelling` 并撤销未决票据。`Execution.Stop()` 关闭追加和工具放行入口，发起一次后台清理后立即返回。重复停止共用同一次清理，旧执行的停止请求不能影响新运行。后台先等在途追加返回，再调用 `Session.ClearQueue()` 取回未消费的用户输入，随后取消执行上下文并调用 `Session.RequestAbort()`。只取消上下文可能留下追问。
+- **共同收尾。** 自然结束也要关闭追加入口并等在途调用返回。两条路径都要等 `Send` 返回、`WaitForIdle` 确认空闲，再复查并清除残留输入，最后调用 `FlushEvents`，处理完订阅中已接收的事件。清理使用独立的限时上下文。到期仍未完成则提示“仍在停止”或“收尾未完成”，不复用句柄，不释放仍在使用的资源和名额。
+- **退回输入。** `ClearQueue()` 只返回两类待处理文本。窗口把取回的文字标为“未处理”，供用户手动恢复，不自动重发，不覆盖新草稿。清理与消费可能并发，已写入历史的输入以 SDK 为准。停止不能撤回已消费的消息或回滚文件操作。
 - **取消等待。** 只按 `TaskID` 取消 `waiting` 或 `held`。已领取则返回最新状态。停止任务树或项目是独立操作，先暂停目标范围的新领取，再取消匹配的执行。单次停止不连带其他会话。
 - **启动恢复。** 取得单实例锁后，把 `waiting` 和尚未进入 SDK 的 `claimed` 改为 `held`。用户确认后才可重新申请名额。`running` 或 `cancelling` 改为 `uncertain`，对照 SDK 历史后由用户确认已核对，记为 `reviewed`。不重投旧输入或审批。需要再次执行时创建新请求。
-- **写入失败。** 受理未提交就不启动，保留草稿。无法保存终态时冻结该会话并提示。SQLite 与 SDK 日志没有跨存储事务，不能承诺外部副作用恰好一次。
 
 ## 6. 编辑历史消息与 Fork 会话
 
 历史操作以已保存的 `EntryID` 为准。`Session.SessionManager().GetBranch()` 提供当前路径，`GetBranch(entryID)` 提供到指定条目的路径。`UserMessagesForForking()` 可取用户条目的 ID 和文字，但可能包含其他版本的内容。适配器按所选路径校验身份和角色，不把整份列表当成当前对话。
 
-修改历史位置、切换版本和创建 Fork 与同一会话的启动操作互斥。执行中允许查看历史和准备草稿，提交前须等执行结束或由用户明确停止。等待名额、待审批、压缩中或存在未处理输入时不能移动历史位置。提交时再次核对 `ExpectedLeafID` 和目标条目，已变化则保留草稿并刷新。其他会话不受影响。
+修改历史位置、切换版本和创建 Fork 与同一会话的启动操作互斥。执行中允许查看历史和准备草稿，提交前须等执行结束或由用户明确停止。等待名额、待审批、压缩中、存在未处理输入或保存状态待核对时不能移动历史位置。提交时再次核对 `ExpectedLeafID` 和目标条目，已变化则保留草稿并刷新。操作期间保留第 4 节的写入权，即使重建句柄也不放行第二个写入者。其他会话不受影响。
 
 ### 编辑并重新发送，保留同一会话的多个版本
 
@@ -216,7 +244,7 @@ CREATE UNIQUE INDEX one_open_task_per_session ON tasks(session_id)
 
 例如原会话依次讨论“项目背景”“日志错误”“修复方案”。改写第二个问题时，模型只看到项目背景及其回答、改写后的问题。切回旧版本，仍能看到原问题和修复方案。
 
-导航失败不一定意味着原位置没变。尚未发送时，复查实际位置并恢复原版本，保留编辑稿。若已经开始发送或无法确认写入结果，标为 `uncertain`，展示两条历史供核对，不自动重试。仅切换版本不一定改变下次打开时的默认末尾，应用索引记录所选版本和选择时的日志末尾。重新打开时先验证两者，遇到更新或缺失时以实际历史为准并提示。
+导航失败不一定意味着原位置没变。尚未发送时，复查实际位置并恢复原版本，保留编辑稿。已经开始发送的任务按第 5 节结算。若不能确认历史位置或写入结果，标为 `uncertain`，展示可读取的历史供核对，不自动重试。仅切换版本不一定改变下次打开时的默认末尾，应用索引记录所选版本和选择时的日志末尾。重新打开时先验证两者，遇到更新或缺失时以实际历史为准并提示。
 
 ### Fork 会话，创建新的独立历史
 
@@ -224,11 +252,11 @@ CREATE UNIQUE INDEX one_open_task_per_session ON tasks(session_id)
 - **从已完成的助手回答 Fork。** 包含这条回答及之前的历史，不包含其后的内容。工具调用未闭合的中间消息不能作为截点。
 - **从用户消息 Fork。** 复制该消息之前的历史，将该消息放入新会话的输入框，等待用户确认。首条用户消息之前没有对话时，新会话只有草稿。任何 Fork 操作本身都不发送消息。
 
-`pigadapter` 用目标会话专属的服务，通过 `coding.SessionManagerFor` 和已验证的 `ResumePath` **单独加载**来源日志。核对来源 ID、目录和截点后，在这个独立管理器上调用 `CreateBranchedSession(anchorID)`，再把管理器传给新运行时的 `Runtime.New`（`SessionStartOptions.SessionManager`）。只接受 SDK 返回的新会话 ID。若没有父条目则按空白会话创建。尚无对话的分叉可能延迟生成文件，此时用应用索引展示，不假定日志已经存在。
+`wakanda` 保留来源会话的操作权，禁止同时启动、编辑或回收来源句柄。`pigadapter` 用目标会话专属的服务，通过 `coding.SessionManagerFor` 和已验证的 `ResumePath` **单独加载**来源日志。独立管理器只读取来源，核对来源 ID、目录和截点后调用 `CreateBranchedSession(anchorID)`。按第 4 节登记 SDK 生成的新 ID 和目标日志，再把管理器传给新运行时的 `Runtime.New`（`SessionStartOptions.SessionManager`）。若没有父条目则按空白会话创建。没有文件时用应用索引展示，不假定日志已经存在。
 
 `Session.Fork(entryID)` 只改变本会话的位置。`CreateBranchedSession` 会替换所用管理器的当前日志，不能在源会话持有的管理器上调用。新会话独立创建运行时、订阅和审批钩子，不继承源会话的未答授权、待处理输入或运行状态。两个会话随后可并行执行，但仍共享项目目录，见第 8 节。
 
-`wakanda` 按来源会话和 `RequestID` 记录 Fork 意图、截点及生成的 `SessionID`。创建成功后在侧栏打开新会话，提供返回来源入口。重复请求返回同一结果。若生成日志后、登记索引前崩溃，先通过 SDK 清单核对来源和候选记录。无法唯一确定时提示核对，不自动创建第二份，也不删除日志。
+`wakanda` 按来源会话和 `RequestID` 记录 Fork 意图、截点及生成的 `SessionID`。创建成功后更新侧栏并提供返回来源的入口。只有用户仍停留在发起操作的页面和版本时才打开新会话，否则只标记新会话，不抢焦点。重复请求返回同一结果。若生成日志后、登记索引前崩溃，先通过 SDK 清单核对来源和候选记录。无法唯一确定时提示核对，不自动创建第二份，也不删除日志。
 
 ## 7. MyGo 如何操作后台任务
 
@@ -246,7 +274,14 @@ type HistoryRef struct {
 type Desktop interface {
 	OpenProject(context.Context, string) (ProjectID, error)
 	NewSession(context.Context, ProjectID) (SessionRef, error)
+	Providers(context.Context, AccountID) ([]Provider, error)
+	Login(context.Context, LoginRequest) (CredentialResult, error)
+	AnswerLogin(context.Context, PromptID, LoginAnswer) error
+	Logout(context.Context, AccountID, ProviderID) (CredentialResult, error)
+	RefreshModels(context.Context, AccountID) error
 	Models(context.Context, ProjectID) ([]ModelRef, error)
+	SelectModel(context.Context, SessionRef, ModelRef) (ModelSelection, error)
+	SetThinking(context.Context, SessionRef, ThinkingLevel) (ModelSelection, error)
 	Submit(context.Context, Submission) (Receipt, error)
 	Spawn(context.Context, Submission) (Receipt, error)
 	Steer(context.Context, RunRef, Input) (Delivery, error)
@@ -264,7 +299,22 @@ type Desktop interface {
 }
 ```
 
-`Input` 含请求标识、文字和附件。`Delivery` 区分 SDK 已接收和处理器已消费。失败时保留草稿。`Receipt` 含任务 ID、目标会话和当前状态。Fork 从消息角色或当前版本末尾确定截点，成功只返回新会话引用。模型使用提供商和模型 ID 的组合。选择新模型只影响下一次独立执行。
+`Input` 含请求标识、文字和附件。`Delivery` 区分 SDK 已接收和处理器已消费。`Receipt` 含任务 ID、目标会话和当前状态，表示应用已受理，不代表模型已回答或历史已保存。Fork 从消息角色或当前版本末尾确定截点，成功只返回新会话引用。
+
+### 迟到的回执不能清空新草稿
+
+窗口在 MyGo 主线程记录来源会话或新会话草稿的临时标识、草稿版本、`RequestID` 和页面代次，复制文字及附件后在后台提交。用户继续输入、更换附件或开始另一份编辑稿时，草稿版本随之改变。重试同一次操作复用原 `RequestID`。
+
+回执只作用于发起操作的那份草稿。收到任务受理回执或 `queued`、`handled` 后，仅当来源、版本和请求仍匹配时才清空原稿。页面代次已变时，只更新来源会话和侧栏，不操作当前输入框或切换焦点。拒绝受理时保留原稿。已清空后又确认未启动，原输入可从来源会话手动恢复，不覆盖后来输入的文字和附件。无法确认是否执行时提示先核对历史。
+
+### 登录和模型选择
+
+设置页只调用 `wakanda`。账号决定凭据和模型目录，项目引用账号，会话保存自己的模型和思考等级。
+
+1. **选择服务商。** `pigadapter` 从 `ModelRuntime.GetProviders()` 提取服务商及其支持的登录方式，包括尚未登录的服务商。`Models` 另列项目账号当前可用的模型。模型引用同时包含服务商 ID 和模型 ID。
+2. **登录或登出。** `LoginRequest` 指定账号、服务商及 API Key 或 OAuth 登录方式。后台调用 `ModelRuntime.Login`。全局活动订阅只展示待答提示的非敏感信息。每次交互用独立的 `PromptID` 关联一次 `AnswerLogin`，不接受工具审批的 `TicketID`。取消登录上下文或退出应用会唤醒等待方并使提示失效。登出调用 `ModelRuntime.Logout`。
+3. **确认变更。** `CredentialResult` 分开表示凭据变更是否提交和本地模型目录是否已同步。遇到 `coding.CredentialSynchronizationError`，按 `Operation` 显示“已登录”或“已登出”，另提示“模型列表刷新失败”。此时只通过 `RefreshModels` 重试 `ModelRuntime.Refresh`，不重复登录或登出。适配器不向外返回或记录包含 `Credential`、`Cause` 的原始错误。密钥、验证码和令牌只经一次性输入通道交给 SDK，凭据只由 SDK 存储，不进快照、日志或业务库。
+4. **修改当前会话。** 只在会话空闲且可写时调用 `Session.SetModel` 或 `Session.SetThinkingLevel`，不传 `Persist`。无论调用是否报错，都重新读取 `Model()`、`AvailableThinkingLevels()` 和 `ThinkingLevel()`，用实际值构造 `ModelSelection`。读取失败则提示状态待确认，不显示未经确认的选择。变更只影响该会话之后的执行，不改其他会话和账号默认值。
 
 ### 每次执行只返回一个句柄
 
@@ -285,56 +335,105 @@ type Execution interface {
 
 `pigadapter` 在后台 `Session.Send` 前调用 `Session.Subscribe`。同步监听器只提取要保留的字段，写入本次执行的缓冲区并唤醒读取方。普通进度可以合并为最新完整值，审批和终态保留到消费或失效。不要同时启用 `Session.Events()`，否则还要持续读取和处理 `AcknowledgeEvent`。等待审批只能发生在执行前钩子，不能发生在事件监听器。
 
-`pigadapter` 合并正文增量，用最终正文替换同一条临时消息。工具进度 `PartialResult` 是累计结果，按调用 ID 替换。`TurnEndEvent` 只表示内部一步结束，`AgentEndEvent` 还可能重试。适配器结合本轮 Go 错误、最后一条助手消息的 `StopReason` 和实际取消结果区分完成、失败、取消、截断与结果不明。即使 `err == nil`，停止原因 `error` 也必须报告失败。
+`pigadapter` 合并正文增量，用最终正文替换同一条临时消息。工具进度 `PartialResult` 是累计结果，按调用 ID 替换。`TurnEndEvent` 只表示内部一步结束，`AgentEndEvent` 后还可能重试。`Execution` 的最终更新包含本轮执行结果和历史写入情况。`wakanda` 再附上任务状态的保存结果，按第 5 节分别展示。
 
 ### 界面刷新和重新订阅
 
-窗口根视图维护全局活动订阅，分别显示正在执行的会话、等待名额的会话、待审批请求和未读结果。当前会话另有详情订阅，区分“待补充”和“待追问”，不把它们计为独立任务。同一 `RunID` 下可能有多条回答，流式正文按消息分别合并，不能用最后一条回答覆盖先前的分析。
+根视图用 `WatchActivity` 显示所有项目的运行、等待名额、待审批、登录提示和未读结果。未聚焦会话的审批也能在这里答复。`WatchSession` 只订阅当前会话的详情，分开显示待补充和待追问的输入。每条消息使用稳定的行标识，同一 `RunID` 下的多条回答不能互相覆盖。
 
-切换页面只取消旧详情订阅。返回时按会话内递增的事件游标补齐。游标过期、版本改变或进程重启则先取完整快照，再接新事件。快照和游标必须对应同一版本。
+MyGo 主线程捕获 `ui.Current()`。每个订阅最多保留一个尚未执行的 `Context.Post`，不按每个文本片段投递一次刷新。
 
-事件按 `SessionRef + TaskID + RunID` 路由。MyGo 主线程捕获 `ui.Current()`，后台用 `Context.Post` 合并刷新。执行刷新时再次核对详情订阅代次和所选历史版本，防止切走又切回后渲染过期数据。审批入口位于根视图，不随 `homeView` 切换消失。关闭订阅只释放视图资源。
+1. 后台按 `SessionRef + TaskID + RunID` 区分各次执行，按游标顺序把详情增量合并到最新完整视图。全局订阅可直接替换完整快照。只有已合并的中间画面可以跳过，不能丢弃尚未合并的正文、待答请求或最终结果。
+2. 在订阅锁内更新不可变快照和游标。仅当没有待执行的刷新时设置通知标记，解锁后调用 `Context.Post`。渲染较慢时，后续更新只替换待显示的快照。
+3. 主线程在同一临界区取出最新快照并清除通知标记，解锁后渲染。此后到达的新状态会再次触发通知。渲染前核对订阅代次、会话和所选版本，避免从 A 切到 B 再回到 A 时显示第一次订阅的结果。
+
+切换页面只取消旧详情订阅。返回时从已应用的游标补齐事件。若游标过期、增量不连续、版本变化或进程重启，先获取与游标对应的完整快照，再接后续事件。关闭订阅只释放视图资源，慢窗口不阻塞 SDK 回调或其他观察者。
 
 ## 8. 共享工作区、授权与安全
 
 一个会话的独占执行并不能阻止另一个会话修改同一文件。并行生成与文件写入分别控制。
 
-- 默认显式设置 `ProjectTrusted` 指向 `false`，使用 `coding.NoResources` 并提供应用提示词，不加载项目扩展、MCP 或自动发现的指令。纯对话使用 `NoTools: "all"`，不混用白名单或工具修饰项。验证 `ActiveToolNames()` 和 `CallableToolNames()` 都为空。演示界面的“始终授权”不得作为真实默认值。
-- 开放工具时，`pigadapter` 按 `wakanda` 给出的权限上限配置精确的 `AllowedTools` 和 `SessionStartOptions.BeforeToolCall`。`ToolExecutionStartEvent` 只代表准备调用。钩子解析实际参数，等待本次执行的审批决定，拒绝时返回 `agent.ToolCallHookResult{Block: true}`。超时、取消、窗口关闭和过期答复一律不放行。
-- 审批显示项目、会话、动作、实际目标和差异。等待时不持文件锁。通过后由受控工具按真实目标身份取得写入权，复核目录归属、文件版本和授权参数，再执行。若审批期间文件变更，要求重新检查差异。多文件按稳定顺序取得写入权。同名目录、路径别名和嵌套项目不能绕过冲突检查。
-- 前置钩子不是文件系统沙箱。无法在实际执行处保证检查与写入一致时，禁用对应内置工具，改由 SDK `ExtraTools` 注册受限实现。自由命令和未经隔离的扩展默认关闭。并行子任务不继承父任务的一次性授权。
+### 设置、审批和执行共用一份工具清单
+
+`pigadapter` 为每个受控工具定义稳定标识、SDK 名称、直接或嵌套调用方式、动作类别和实际参数解析规则。`wakanda` 根据动作类别和项目权限决定是否开放、是否需要审批。设置页的选项、审批摘要和适配器的 `AllowedTools` 均从这份清单及授权结果生成。窗口不维护另一份工具名映射。无法识别的工具、动作或参数一律拒绝。
+
+- **默认纯对话。** 显式设置 `ProjectTrusted` 指向 `false`，使用 `coding.NoResources` 并提供应用提示词，不加载项目扩展、MCP 或自动发现的指令。使用 `NoTools: "all"`，不混用白名单或工具修饰项。两组工具名称都必须为空。信任项目不等于允许工具调用，演示界面的“始终授权”不得作为真实默认值。
+- **核对实际能力。** 只在会话空闲时重建工具集合。创建、恢复、重建会话和变更工具配置后，分别核对 `ActiveToolNames()` 和 `CallableToolNames()`。前者是当前直接可用的工具，后者还包括可嵌套调用的 `deferred` 和 `codemode` 工具。按各自的预期集合检查，不假定两者相等。不匹配时禁用工具，只有核实纯对话配置后才可继续。
+- **执行前审批。** `pigadapter` 通过 `coding.NewRuntime` 创建运行时，在 `Runtime.New` 或 `Runtime.Open` 的 `SessionStartOptions.BeforeToolCall` 中拦截调用。`ToolExecutionStartEvent` 只代表准备调用。钩子解析实际参数，等待本次执行的决定。拒绝时返回 `agent.ToolCallHookResult{Block: true}`。超时、取消、窗口关闭和过期答复一律不放行。并行子任务不继承父任务的一次性授权。
+
+### 两个会话操作同一个文件
+
+审批显示项目、会话、动作、真实目标和差异。等待审批时不持文件锁。通过后，受控工具按目标文件的真实身份取得写入权，再核对项目边界、授权参数和批准时的文件版本。新文件按真实父目录和目标文件名保护，创建前复查目标。若文件已变更，要求重新检查差异。多文件按稳定顺序取得写入权。文件写入锁独立于第 5 节的状态锁。
+
+即使项目目录包含应用目录，工具也不能读写应用配置和数据目录、SDK 凭据、会话日志、`workspace.db` 及其关联文件。目录遍历和搜索也要排除这些目标，不得通过路径别名、链接或嵌套项目绕过限制。用户审批不能解除这项保护。
+
+前置钩子不是文件系统沙箱。无法在实际执行处保证检查与访问对象一致时，禁用对应内置工具，改由 SDK `ExtraTools` 注册受限实现。无法限制的工具保持关闭。自由命令和未经隔离的扩展默认关闭。
 
 ## 9. 会话恢复、资源回收与退出
 
-`pigadapter` 按真实项目目录创建服务，使用 `Registry().GetAvailable()` 与 `coding.BuildModel` 解析模型选择。`Runtime.ListSessions()` 按 SDK 默认目录规则列出会话，无需自行推导 JSONL 路径。恢复时先核对账号、会话 ID 和 `CWD`，只把已验证的摘要路径交给 `Runtime.Open`，再核对 `Session.ID()`、`Session.CWD()` 与当前工具集合。目录或日志不匹配时停止该会话，不影响其他项目。
+### 按需打开和回收会话
 
-恢复时不传首页默认模型覆盖已有选择。缺少历史模型或凭据时允许阅读，相关任务等待用户处理。完整当前分支从 `Session.SessionManager().GetBranch()` 投影。`Session.Messages()` 是模型当前上下文，可能已经压缩。新会话尚无历史文件时以应用索引展示；已有历史记录丢失时不得擅自新建同 ID 会话。
+启动时先取得单实例锁，读取 `workspace.db` 索引并执行第 5 节的中断恢复。侧栏不为每条历史创建运行时。打开会话、执行任务或访问模型设置时才加载对应资源。数据库或 SDK 初始化失败时，桌面和外观设置仍能打开，受影响的功能显示原因和重试入口。数据库不可用时不启动未登记的任务。
 
-仅在会话空闲时变更模型或重建工具集合。`SetModel` 不写账号的全局默认值，失败时重读实际会话状态。关闭空闲会话时先退订，依次释放该会话的 `Session`、`Runtime` 和借用模型资源的 `AgentSessionServices`。任务退出后是否保留空闲会话由容量策略决定，回收不删除历史。
+`pigadapter` 按真实项目目录创建服务，使用 `Registry().GetAvailable()` 与 `coding.BuildModel` 解析模型选择。`Runtime.ListSessions()` 按 SDK 默认目录规则列出会话，不自行推导 JSONL 路径。按第 4 节核对账号、会话 ID、`CWD` 和日志身份，只把已验证的路径交给 `Runtime.Open`。重开后核对实际会话和第 8 节的两组工具。目录或日志不匹配时只停用该会话。
 
-程序退出时先停止受理和领取，保留尚未启动的任务，撤销待答请求，再按第 5 节的顺序并行停止各运行。清理使用独立的有期限上下文。未能确认完成的任务按结果待核对处理。最后关闭账号级模型资源和数据库。不得因为一个会话关闭而取消其他会话使用的模型资源。
+恢复时不传首页默认模型覆盖已有选择。缺少历史模型或凭据时允许阅读，相关任务等待用户处理。完整当前分支从 `Session.SessionManager().GetBranch()` 投影。`Session.Messages()` 是模型当前上下文，可能已经压缩。新会话尚无历史文件时以应用索引展示。已有历史记录丢失时不得擅自新建同 ID 会话。
+
+超过常驻句柄上限时，优先回收最久未用的非聚焦空闲会话。只选没有执行、审批、历史操作和在途调用且事件已处理完的句柄。登记为关闭中后，先退订，再依次释放该会话的 `Session`、`Runtime` 和借用模型资源的 `AgentSessionServices`。关闭完成才释放写入权。回收不删除历史，不关闭其他会话仍在借用的 `ModelRuntime`。
+
+### 普通退出只清理一次
+
+`cmd/wakanda-pig` 让主窗口的 `Window.OnClose` 和应用的 `App.OnBeforeQuit` 共用同一退出流程。切换页面或关闭设置页不触发退出。
+
+1. 清理完成前，每次普通关闭都调用 `PreventDefault()` 保留窗口。第一次请求在后台开始 `Desktop.Close`，后续请求共用同一结果。窗口线程不等待清理，也不重复停止或释放资源。
+2. `wakanda` 停止受理和领取，保留尚未启动的任务。撤销审批，取消登录和待答提示。按第 5 节并行停止各运行，等待执行、登录和其他正在使用资源的操作退出。完成后依次关闭会话、账号级服务容器和数据库。
+3. 清理完成后标记为已关闭，再调用 `App.Quit()`，让后续关闭回调直接放行。若等待超时，窗口列出仍在停止的会话，允许继续等待或明确选择强制退出。超时不代表工作协程已经退出，不提前释放它们使用的资源。强制退出后按崩溃恢复处理。
+
+### Windows 注销和关机
+
+`OnBeforeQuit` 收到 `QuitEvent.SessionEnding == true` 时，系统退出不可否决。先记录系统正在结束会话，再在回调的有限时间内同步执行必要的停止和收尾步骤。若普通清理已开始，只推进同一流程，不重做已经完成的步骤。`CloseEvent` 没有 `SessionEnding` 字段，后续 `OnClose` 读取已记录的状态并直接放行。
+
+系统可能在回调返回后立即终止进程。此路径不弹对话框，不依赖 `Context.Post` 或新启动的异步任务。任务状态和历史在运行期间持续提交，重启后按最后已保存的记录核对，不能留到关机时才保存。
 
 ## 10. 首版交付与验证
 
-以下能力都列入首版验收。
+### 首版验收场景
 
-1. **多项目并发。** 两个同名项目目录各开两个会话。所有会话能同时到达执行前审批。重复使用相同工具调用 ID。切换页面、拒绝或停止其中一个任务不影响其他任务。只有 `pigadapter` 直接导入 PiG。
-2. **原生输入。** 在审批期间先提交 FollowUp 再提交 Steering，检查下一次模型请求先收到补充，后续追问看到分析结果。只产生一个桌面任务。停止后新输入不能夹带旧追问。覆盖相同正文、重复点击、输入处理器消费、过期运行、收尾时追加和重新订阅。
+以下是桌面应用接入后必须通过的场景。独立实验已覆盖的部分列在下一节。
+
+1. **多项目并发。** 两个同名项目目录各开两个会话。让四个会话使用相同的工具调用 ID，同时等待审批。切换页面、拒绝或停止其中一个任务不影响其他任务。
+2. **原生输入。** 在审批期间先提交 FollowUp 再提交 Steering，检查下一次模型请求先收到补充，后续追问看到分析结果。只产生一个桌面任务。覆盖相同正文、重复点击、处理器已消费和过期运行。
 3. **编辑重发。** 覆盖首条、中间、当前末尾和含附件的用户消息。取消编辑、过期版本或无效目标不能追加。编辑后验证模型实际收到的上下文、版本切换和重启恢复。工具权限不因导航而扩大。
-4. **独立 Fork。** 覆盖当前版本、历史回答和用户消息之前。创建不消耗模型调用。断言新旧会话 ID 不同，源日志不变，可各自发送和重开。验证空白分叉、重复请求和登记中途崩溃。
-5. **名额与恢复。** 验证不同会话能同时领取，同会话不能积压多个任务。启动独立子任务，检查并发名额、草稿和审批归属。在领取后、SDK 开始后、终态提交前中断进程，验证恢复分类和不自动重放。另测两个会话写入同一文件的版本冲突。
+4. **独立 Fork。** 覆盖当前版本、历史回答和用户消息之前。创建不调用模型。新旧会话 ID 不同，源日志不变，可各自发送和重开。验证空白分叉、重复请求和登记中途崩溃。
+5. **名额与恢复。** 不同会话能同时领取，同一会话不能积压多个任务。启动独立子任务，检查并发名额和审批归属。在领取后、SDK 开始后、终态提交前中断进程，验证恢复分类和不自动重放。
+6. **日志独占。** 并发打开同一会话只产生一个可写句柄。通过目录联接、硬链接或不同 ID 指向同一日志，不能获得第二份写入权。覆盖首次生成日志、打开失败重试、编辑重开、回收和迟到的关闭请求。
+7. **收尾竞态。** 让补充、追问分别与停止及自然结束重叠。同步队列回调不能死锁。每次请求只得到一份结果。未消费输入可取回，下一次发送不夹带上一轮的输入。
+8. **执行与保存。** 分别模拟受理失败、模型返回错误消息但 Go 错误为空、工具失败后模型继续回答、日志不可写和 SQLite 终态提交失败。检查草稿、可见回复及两种保存提示。无法确认结果时禁止继续写入，重开核对前不重试。
+9. **慢窗口与切换。** 快慢两个观察者最终看到相同的正文、审批和任务结果。暂停主线程期间每订阅最多一个待执行刷新。连续切换 A、B、A 和历史版本，旧增量不回写，其他会话的审批仍可答复。
+10. **草稿归属。** 等待发送、编辑或 Fork 返回时继续输入、更换附件、切页或另建草稿。旧回执不清新稿、不切换焦点。确认未启动的输入可手动恢复。
+11. **登录与模型。** 覆盖 API Key、OAuth、取消、迟到的答复，以及凭据已提交但刷新失败。检查只重试刷新，日志、快照和业务库不含密钥。验证模型切换失败和思考等级被 SDK 调整时显示实际值，其他会话与全局默认值不变。
+12. **工具边界。** 对照设置、审批和两组实际工具名。注入额外嵌套工具必须阻止调用。经搜索和路径别名也不能访问受保护文件。两个会话获准修改同一文件时，后执行者不能用旧差异覆盖新内容。
+13. **退出与降级。** 模拟后端启动失败，桌面和外观设置仍可用。审批和登录等待期间连续关闭窗口、触发应用退出，只执行一次清理。覆盖超时继续等待、明确强退和 Windows 注销。未退出的工作协程不能失去资源。
+14. **依赖方向。** 在第 2 节两种构建配置下检查导入和公开签名。用故意违规的测试包证明检查能拒绝桌面直连 PiG、适配器反向导入、辅助包绕行和导出 SDK 类型。
 
 ### 已有证据与尚待验证的部分
 
 源码基线为 `minimax-code` 的 `aa75e51e4369`、`PiG` 的 `940fde655fa4`、`wakanda-pig` 的 `3ee63636c745` 和 MyGo `v1.0.0-beta.9`。原生追加见 PiG 的 `coding/session_prompt.go`、`coding/session.go` 和 `agent/agent_loop.go`。历史操作见 `coding/session_tree.go`、`coding/session_ops.go`、`coding/runtime_replacement.go` 及 `internal/codingagent/session_branch_runtime.go`。最后一个文件用于核对行为，应用不导入 PiG 的内部包。MyGo 线程约束见 `docs/ui/views.md`。
 
-在 PiG 仓库中可复查共享模型资源的所有权和会话行为。
+会话启动和工具范围见 PiG 的 `coding/runtime.go` 和 `coding/session_loadout.go`。凭据同步见 `coding/model_runtime_native.go` 和 `coding/model_runtime_credential_sync_test.go`。MyGo 的 `app.go` 和 `events.go` 分别定义退出顺序和事件字段。
+
+在 PiG 仓库中可复查共享模型资源、会话行为和失败处理。
 
 ```powershell
-go test -race -count=1 -v ./coding -run '^Test(ServicesShareAnInjectedModelRuntimeAndDoNotCloseIt|CreateAgentSessionSharesACallerModelRuntime|SessionParallelPreflightAbortPreventsPreparedEffects|RuntimeListSessions|SessionSubscribePreservesOrderAndUnsubscribes)$'
+go test -race -count=1 -timeout=90s -v ./coding -run '^Test(ServicesShareAnInjectedModelRuntimeAndDoNotCloseIt|CreateAgentSessionSharesACallerModelRuntime|RuntimeListSessions|SessionSubscribePreservesOrderAndUnsubscribes)$'
+go test -race -count=1 -timeout=90s -v ./coding -run '^Test(SendReportsFailedTurnOnMessageNotError|SendAbortedTurnIsNotAnError|PersistFailureFailsRun|ModelRuntimeCredentialSynchronizationErrorRetainsCommit|SessionQueueUpdatePrecedesAgentAdmission|WaitForIdleStaysPendingThroughEveryDeferredPrompt|SessionFlushEventsReleasesWithoutConsumer|SessionParallelPreflightAbortPreventsPreparedEffects)$'
 ```
 
-上述 PiG 测试已通过。另在桌面仓库外用同一个 Go 调用方对照两种设计。两组都用 PiG 的 `ai.NewFauxProvider` 模拟模型，实际执行 SDK 会话、工具写入和历史重开。原型工作区中的两条命令均通过。
+上述两组测试已通过。`Send` 的模型失败和主动终止都可能返回空的 Go 错误。日志不可写时，`Send` 会返回错误。API Key 与 OAuth 测试在模拟刷新失败后直接读取凭据存储，确认登录已写入、登出已删除。队列测试验证了补充和追问的通知可以先于底层接收输入。
+
+在另一个独立实验中，测试将日志路径指向目录再调用 `Prompt`。调用返回 `EISDIR`，监听器仍收到 `AgentSettledEvent`。这说明结算事件不能证明写入成功。桌面方案仍使用 `Send`。
+
+在桌面仓库外用同一个 Go 调用方对照两种设计。两组都用 PiG 的 `ai.NewFauxProvider` 模拟模型，实际执行 SDK 会话、工具写入和历史重开。原型工作区中的两条命令均通过。
 
 - 原设计保留额外的本地接入包，运行 `go test -tags=split -race -count=3 ./...`。
 - 简化设计由适配器直接调用 SDK，运行 `go test -race -count=3 ./...`。
@@ -354,4 +453,4 @@ go test -race -count=1 -v ./coding -run '^Test(ServicesShareAnInjectedModelRunti
 
 第 5 节 SQL 在内存 SQLite 中验证了不同会话并发、同会话唯一、编辑目标必填、请求去重、过期运行和重启分类。Steering、FollowUp 与 Fork 不能作为独立任务入库。依赖图已核对两个本地包的单向引用和外部 SDK 的位置。
 
-这些是独立实验，桌面应用尚未接入。真实模型、附件往返、收尾与追加竞态、同时写入同一文件、进程强制退出和 MyGo 端到端交互仍需在实现时验证。
+以上证据来自 SDK 测试和独立实验，桌面应用尚未接入。真实服务商登录与模型请求、附件往返、同一日志的多路径打开、收尾与追加竞态、同文件并发写入、进程强退及 MyGo 界面和系统退出流程，仍需在桌面实现中验证。
