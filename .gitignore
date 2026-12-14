@@ -1,0 +1,8 @@
+/build/
+/.mygo/
+/.audit/
+/ref/
+mygo_windows_*.syso
+.env
+.env.*
+!.env.example

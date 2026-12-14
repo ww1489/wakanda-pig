@@ -1,0 +1,29 @@
+{
+  "source": "PiG/coding/piglogin/art.go and variants.go, pink / Classic PiG",
+  "rows": [
+    "................",
+    "...OOOO..OOOO...",
+    "...OeeO..OeeO...",
+    "..OeePPPPPPeeO..",
+    ".OPPPpPPPPpPPPO.",
+    ".OPPWWPPPPWWPPO.",
+    ".OPPWKPPPPKWPPO.",
+    ".OPbbPssssPbbPO.",
+    ".OPPPsKssKsPPPO.",
+    ".OPPPPssssPPPPO.",
+    ".OPPPPPPPPPPPPO.",
+    "..OPPPPPPPPPPO..",
+    "...OOOOOOOOOO...",
+    "................"
+  ],
+  "palette": {
+    "O": "#18141e",
+    "K": "#18141e",
+    "P": "#ffa8b7",
+    "p": "#ffc4ce",
+    "s": "#e88396",
+    "b": "#ff869a",
+    "W": "#ffffff",
+    "e": "#ff90a4"
+  }
+}

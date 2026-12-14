@@ -1,0 +1,11 @@
+{
+  "name": "Wakanda PiG",
+  "slug": "wakanda-pig",
+  "identifier": "com.wakanda.pig",
+  "version": "0.1.0",
+  "icon": "internal/assets/icon.png",
+  "main": "./cmd/wakanda-pig",
+  "out": "build",
+  "ios": { "minimumSystemVersion": "17.0" },
+  "android": { "minSdk": 26 }
+}
