@@ -36,14 +36,52 @@ var (
 	choiceRow     = s.Of(widget.Plain, s.Height(32), s.Padding(6, 12), s.Gap(7), s.Justify(s.Start), s.Radius(6), widget.FontSize(12),
 		s.Checked(s.Background(s.Palette.SurfaceHover)), s.Focused(s.Background(s.Palette.SurfaceHover)))
 	choicePanel = s.Of(widget.PopupStyle, s.Padding(4), s.Radius(12), widget.FontSize(12))
+
+	// The look of MiniMax Code's selects: a gray pill over a menu of 14 px
+	// rows, the chosen one bold on a wash.
+	selectRow = s.Of(widget.Plain, s.Height(32), s.Padding(0, 12), s.Justify(s.Start), s.Radius(8), widget.FontSize(14),
+		s.Checked(s.Background(widget.Ink.Alpha(.05)), s.FontWeight(s.Semibold)), s.Focused(s.Background(widget.Ink.Alpha(.05))))
+	selectPanel = s.Of(choicePanel, s.Gap(2), widget.FontSize(14))
 )
 
-func choiceMenu[T comparable](label, key string, get func() T, choices []choice[T], set func(T)) {
+func choiceMenu[T comparable](label, key string, get func() T, choices []choice[T], set func(T), trigger ...s.Attr) {
+	pickMenu(label, key, get, choices, set, s.Of(choiceTrigger, s.Of(trigger...)), choicePanel, choiceRow, func(*ui.Signal[bool]) {
+		ui.Icon(widget.Glyph("chevron")).Style(s.Width(10), s.Height(10), s.NoShrink(true), s.TextColor(widget.Muted))
+	})
+}
+
+// selectMenu is choiceMenu with the look of MiniMax Code's selects,
+// ending in a thin faint chevron.
+func selectMenu[T comparable](label, key string, get func() T, choices []choice[T], set func(T), trigger ...s.Attr) {
+	pickMenu(label, key, get, choices, set, s.Of(choiceTrigger, selectStyle, s.Of(trigger...)), selectPanel, selectRow, func(*ui.Signal[bool]) { selectChevron() })
+}
+
+// searchSelectMenu is selectMenu for MiniMax's searchable selects, whose
+// 12 px filled caret turns into a magnifier while the options are open.
+func searchSelectMenu[T comparable](label, key string, get func() T, choices []choice[T], set func(T), trigger ...s.Attr) {
+	pickMenu(label, key, get, choices, set, s.Of(choiceTrigger, selectStyle, s.Padding(0, 9, 0, 12), s.Gap(7), s.Of(trigger...)), selectPanel, selectRow, func(open *ui.Signal[bool]) {
+		ui.Icon(func() *ui.SVG {
+			if open.Get() {
+				return widget.Glyph("search")
+			}
+			return widget.Glyph("caret-down")
+		}).Style(s.Width(12), s.Height(12), s.NoShrink(true), s.TextColor(secondary))
+	})
+}
+
+// selectChevron is the chevron at the end of a MiniMax select.
+func selectChevron() {
+	ui.Icon(widget.Glyph("chevron-down")).Style(s.Width(16), s.Height(16), s.NoShrink(true), s.TextColor(faint))
+}
+
+// pickMenu is a select of choices showing the one get returns, set
+// called with the one picked, its trigger ending in chevron.
+func pickMenu[T comparable](label, key string, get func() T, choices []choice[T], set func(T), trigger, panelStyle, rowStyle s.Attr, chevron func(open *ui.Signal[bool])) {
 	var zero T
-	value := ui.NewSignal(zero)
+	value, open := ui.NewSignal(zero), ui.NewSignal(false)
 	ui.Watch(get, func(v, _ T) { value.Set(v) })
-	menu := ui.SelectBase(value)
-	menu.Trigger.Label(label).Key(key).Style(choiceTrigger).OnChange(func() {
+	menu := ui.SelectBaseOpen(value, open)
+	menu.Trigger.Label(label).Key(key).Style(trigger).OnChange(func() {
 		set(value.Peek())
 		value.Set(get())
 	}).Children(func() {
@@ -55,12 +93,12 @@ func choiceMenu[T comparable](label, key string, get func() T, choices []choice[
 			}
 			return fmt.Sprint(get())
 		})
-		widget.Icon("chevron", 10)
+		chevron(open)
 	})
 	menu.Popup(func(panel ui.Element) {
-		panel.Label(label + "选项").Key(key + "-options").Style(choicePanel)
+		panel.Label(label + "选项").Key(key + "-options").Style(panelStyle)
 		for _, c := range choices {
-			menu.Item(c.value).Label(c.label).Style(choiceRow).FocusRing(false).Children(func() {
+			menu.Item(c.value).Label(c.label).Style(rowStyle).FocusRing(false).Children(func() {
 				ui.Text(c.label).Style(s.SingleLine(true))
 			})
 		}
@@ -90,7 +128,10 @@ func (ap *Appearance) themePackPicker() {
 					s.Width(86), s.Padding(2), s.Gap(4), s.Direction(s.Vertical), s.Radius(8),
 					s.Checked(s.Background(s.Palette.Surface)), s.Focused(s.Background(s.Palette.SurfaceHover)),
 				).FocusRing(false).OnClick(func() {
-					ap.change(func(c *appearance.Config) { c.ThemePackID = pack.ID })
+					ap.change(func(c *appearance.Config) {
+						c.ThemePackID = pack.ID
+						c.Options.Colors = appearance.Colors{}
+					})
 				}).Children(func() {
 					themePackSample(pack.Light, 82, 36).Style(s.When(selected, s.BorderWidth(2), s.BorderColor(s.Palette.Accent)))
 					ui.Text(pack.Label).Style(widget.FontSize(12), s.TextColor(widget.Muted))

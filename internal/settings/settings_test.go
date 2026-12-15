@@ -85,13 +85,9 @@ func TestNavigationMatchesMiniMaxCode(t *testing.T) {
 	}
 }
 
-func TestVoiceAndModelsPages(t *testing.T) {
+func TestModelsPage(t *testing.T) {
 	t.Setenv("WAKANDA_PIG_CONFIG_DIR", t.TempDir())
 	st, tt := setup(t)
-	click(t, tt, "语音")
-	if !tt.HasExactText("该设置页面暂未添加内容。") || tt.HasExactText("页面偏好") {
-		t.Fatal("voice page should remain a placeholder")
-	}
 	click(t, tt, "模型")
 	waitModels(t, tt, func() bool { return !st.models.loading.Peek() })
 	for _, label := range []string{"模型配置", "从其他工具导入", "添加服务", "还没有添加 AI 服务", "更新模型目录", "生图模型"} {

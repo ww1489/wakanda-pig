@@ -38,6 +38,45 @@ func TestThemePackPickerUsesHorizontalPreviews(t *testing.T) {
 	}
 }
 
+func TestThemePackAppliesOverCustomColors(t *testing.T) {
+	_, tt := setup(t)
+	click(t, tt, "导入")
+	click(t, tt, "主题配置")
+	tt.Type(`{"theme":"light","appearance":{"contrast":45,"colors":{
+		"light":{"background":"#FCFCFC","foreground":"#112233","accent":"#A855F7"},
+		"dark":{"background":"#203040"}}}}`)
+	click(t, tt, "导入")
+	if got := tt.Image().RGBAAt(1300, 200); got != (color.RGBA{252, 252, 252, 255}) {
+		t.Fatalf("custom background was not applied: %v", got)
+	}
+
+	for _, preset := range []struct{ name, background, foreground string }{
+		{"石墨灰", "#F7F7F5", "#20201F"},
+		{"暖陶", "#FAF9F5", "#2F2B28"},
+		{"默认", "#FFFFFF", "#171717"},
+	} {
+		click(t, tt, "主题预设")
+		click(t, tt, preset.name)
+		bg, _ := tt.AccessByRole(ui.RoleColorWell, "背景色")
+		fg, _ := tt.AccessByRole(ui.RoleColorWell, "前景色")
+		if bg.Value != preset.background || fg.Value != preset.foreground {
+			t.Errorf("%s: got %s/%s, want %s/%s", preset.name, bg.Value, fg.Value, preset.background, preset.foreground)
+		}
+	}
+	click(t, tt, "强调色预设")
+	if !tt.Checked("默认") {
+		t.Error("custom accent still overrides the theme")
+	}
+	tt.Key(0, ui.KeyEscape)
+	click(t, tt, "深色模式")
+	if bg, _ := tt.AccessByRole(ui.RoleColorWell, "背景色"); bg.Value != "#171717" {
+		t.Errorf("dark background = %s, want #171717", bg.Value)
+	}
+	if contrast, _ := tt.AccessByRole(ui.RoleSlider, "页面对比度"); contrast.Now != 45 {
+		t.Errorf("theme selection changed contrast to %v", contrast.Now)
+	}
+}
+
 func TestFontChoicesUseCompactSelectedRows(t *testing.T) {
 	st, tt := setup(t)
 	click(t, tt, "UI 字体")

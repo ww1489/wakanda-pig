@@ -42,6 +42,7 @@ var navigation = []navItem{
 type Settings struct {
 	Appearance *Appearance
 	models     *modelPage
+	pages      map[pageID]settingsPage
 
 	window func() *mygo.Window
 	open   *ui.Signal[bool]
@@ -52,7 +53,7 @@ type Settings struct {
 // New returns closed settings whose appearance stays in memory until
 // Appearance.Load. window returns the native window, nil until it exists.
 func New(window func() *mygo.Window) *Settings {
-	return &Settings{
+	st := &Settings{
 		Appearance: newAppearance(window),
 		models:     newModelPage(window),
 		window:     window,
@@ -60,6 +61,23 @@ func New(window func() *mygo.Window) *Settings {
 		page:       ui.NewSignal(appearancePage),
 		query:      ui.NewSignal(""),
 	}
+	st.pages = map[pageID]settingsPage{
+		appearancePage:    {body: st.Appearance.view},
+		"voice":           newVoicePage(),
+		"personalization": newPersonalizationPage(),
+		"browser":         newBrowserPage(),
+		"plugins":         newPluginsPage(),
+		"skills":          newSkillsPage(),
+		"mcp":             newMCPPage(),
+		"agents":          newAgentsPage(),
+		"hooks":           newHooksPage(),
+		"connections":     newConnectionsPage(),
+		"account":         newAccountPage(),
+		"review":          newReviewPage(),
+		"worktrees":       newWorktreesPage(),
+		"archived":        newArchivedPage(),
+	}
+	return st
 }
 
 // Open shows the settings window in place of the home view.
@@ -124,14 +142,24 @@ func (st *Settings) View() {
 					st.models.view()
 					return
 				}
+				content, ok := st.pages[page]
 				for _, item := range navigation {
 					if item.page == page {
-						ui.Text(item.label).Label("设置页面标题").Style(s.Margin(16, 18, 14, 18), widget.FontSize(15), s.FontWeight(s.Medium))
+						ui.Row().Style(s.Height(32), s.Margin(10, 18, 8, 18), s.Gap(6), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+							ui.Text(item.label).Label("设置页面标题").Style(widget.FontSize(15), s.FontWeight(s.Medium))
+							if content.info != "" {
+								infoTip(content.info)
+							}
+							if content.actions != nil {
+								ui.Spacer()
+								ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(content.actions)
+							}
+						})
 						break
 					}
 				}
-				if page == appearancePage {
-					st.Appearance.view()
+				if ok {
+					content.body()
 				} else {
 					ui.Text("该设置页面暂未添加内容。").Key("settings-empty").Style(s.Padding(28), s.TextColor(widget.Muted), widget.FontSize(13))
 				}

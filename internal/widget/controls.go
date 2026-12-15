@@ -17,8 +17,11 @@ func Glyph(name string) *ui.SVG {
 }
 
 // Icon draws the named icon at size.
-func Icon(name string, size float32) {
-	ui.Icon(Glyph(name)).Style(s.Width(size), s.Height(size), s.NoShrink(true))
+func Icon(name string, size float32) { DrawIcon(Glyph(name), size) }
+
+// DrawIcon draws icon at size.
+func DrawIcon(icon *ui.SVG, size float32) {
+	ui.Icon(icon).Style(s.Width(size), s.Height(size), s.NoShrink(true))
 }
 
 // IconButton is a square button showing only an icon, named and described

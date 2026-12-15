@@ -69,7 +69,7 @@ func (ap *Appearance) themeSection() {
 				})
 			}
 		})
-		row("主题", "应用统一的界面配色、代码颜色与背景氛围", ap.themePackPicker)
+		row("主题", "选择主题会替换浅色和深色模式下的自定义配色", ap.themePackPicker)
 	})
 }
 
