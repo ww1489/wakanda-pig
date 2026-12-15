@@ -1,6 +1,4 @@
-// Package settings is the settings window of Wakanda PiG: the navigation of
-// MiniMax Code's settings and the appearance page, the only page with
-// content.
+// Package settings provides the native settings navigation, appearance and model pages.
 package settings
 
 import (
@@ -43,6 +41,7 @@ var navigation = []navItem{
 // leaving settings keeps the page and the search.
 type Settings struct {
 	Appearance *Appearance
+	models     *modelPage
 
 	window func() *mygo.Window
 	open   *ui.Signal[bool]
@@ -55,6 +54,7 @@ type Settings struct {
 func New(window func() *mygo.Window) *Settings {
 	return &Settings{
 		Appearance: newAppearance(window),
+		models:     newModelPage(window),
 		window:     window,
 		open:       ui.NewSignal(false),
 		page:       ui.NewSignal(appearancePage),
@@ -82,6 +82,14 @@ func matching(query string) []navItem {
 }
 
 func (st *Settings) View() {
+	ui.Watch(st.page.Get, func(page, _ pageID) {
+		if page == "models" && st.models.catalog.Peek() == nil {
+			if st.models.store == nil {
+				st.LoadModels()
+			}
+			st.models.loadCatalog(false)
+		}
+	})
 	ui.Row().Key("settings-view").Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch), s.Background(s.Palette.Background), s.TextColor(widget.Ink), widget.FontSize(14), st.Appearance.TextWeight()).Children(func() {
 		ui.Column().Style(s.Width(260), s.NoShrink(true), s.Background(s.Palette.Surface)).Children(func() {
 			ui.Row().DragWindow().Style(s.Height(38), s.Padding(0, 14), s.NoShrink(true)).Children(func() { ui.Image(assets.Logo).Style(s.Width(22), s.Height(22)) })
@@ -110,16 +118,23 @@ func (st *Settings) View() {
 		})
 		ui.Column().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 			ui.Row().DragWindow().Style(s.Height(38), s.NoShrink(true)).Children(func() { ui.Spacer(); widget.WindowControls(st.window) })
-			ui.Text(func() string {
+			ui.Dynamic(func() {
+				page := st.page.Get()
+				if page == "models" {
+					st.models.view()
+					return
+				}
 				for _, item := range navigation {
-					if item.page == st.page.Get() {
-						return item.label
+					if item.page == page {
+						ui.Text(item.label).Label("设置页面标题").Style(s.Margin(16, 18, 14, 18), widget.FontSize(15), s.FontWeight(s.Medium))
+						break
 					}
 				}
-				return "设置"
-			}).Label("设置页面标题").Style(s.Margin(16, 18, 14, 18), widget.FontSize(15), s.FontWeight(s.Medium))
-			ui.Show(func() bool { return st.page.Get() == appearancePage }, st.Appearance.view, func() {
-				ui.Text("该设置页面暂未添加内容。").Key("settings-empty").Style(s.Padding(28), s.TextColor(widget.Muted), widget.FontSize(13))
+				if page == appearancePage {
+					st.Appearance.view()
+				} else {
+					ui.Text("该设置页面暂未添加内容。").Key("settings-empty").Style(s.Padding(28), s.TextColor(widget.Muted), widget.FontSize(13))
+				}
 			})
 		})
 	})

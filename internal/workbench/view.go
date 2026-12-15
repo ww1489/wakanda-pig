@@ -19,6 +19,7 @@ const sidebarBreakpoint = 1200
 // view while they are open.
 func (wb *Workbench) View() {
 	wb.settings.Appearance.BindTheme(ui.Current())
+	ui.Watch(wb.settings.ModelSettings, wb.syncModelChoices)
 	ui.Shortcut(ui.Cmd, ui.KeyComma, wb.settings.Open)
 	ui.Show(wb.settings.Shown, wb.settings.View, wb.homeView)
 	ui.DialogFor(wb.notice, func(message string, panel ui.Element) {

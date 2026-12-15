@@ -177,11 +177,14 @@ try {
     $models = (Node 'settings-models').bounds
     $hooks = (Node 'settings-hooks').bounds
     Assert ($agents.y + $agents.height -le $models.y -and $models.y + $models.height -le $hooks.y) 'Models must appear between Agents and hooks.'
-    foreach ($id in @('voice','models')) {
-        Press "settings-$id"
-        Assert ($null -ne (Node 'settings-empty')) "Settings page $id must remain a placeholder."
-        Capture "settings-$id" | Out-Null
+    Press 'settings-voice'
+    Assert ($null -ne (Node 'settings-empty')) 'Voice must remain a placeholder.'
+    Capture 'settings-voice' | Out-Null
+    Press 'settings-models'
+    foreach ($key in @('provider-add','models-import','catalog-refresh','image-models')) {
+        Assert ($null -ne (Node $key)) "Missing model setting: $key"
     }
+    Capture 'settings-models' | Out-Null
     Invoke-MyGo @driver -Arguments @('fill', 'key=settings-search', '偏好', '--settle') | Out-Null
     Assert ($null -ne (Node 'settings-voice') -and $null -eq (Node 'settings-plugins')) 'Preference group search did not filter navigation.'
     Invoke-MyGo @driver -Arguments @('fill', 'key=settings-search', 'hArNeSs', '--settle') | Out-Null

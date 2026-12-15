@@ -1,7 +1,7 @@
 // Package workbench is the main window of Wakanda PiG: the sidebar, the
 // composer, and the workspace panel of MiniMax Code's home, and the settings
-// window they open. Tasks, models, and accounts are a local demonstration;
-// settings and appearance are real.
+// window they open. Tasks and accounts are a local demonstration. Models
+// come from settings once the user configures a provider.
 package workbench
 
 import (
@@ -102,6 +102,7 @@ func New(window func() *mygo.Window) *Workbench {
 // Load reads the saved appearance. When it cannot be used, the window opens
 // with the default appearance and a notice that says why.
 func (wb *Workbench) Load() {
+	wb.settings.LoadModels()
 	if warning := wb.settings.Appearance.Load(); warning != "" {
 		wb.notice.Set(warning)
 	}

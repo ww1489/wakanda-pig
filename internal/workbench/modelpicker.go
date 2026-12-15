@@ -7,6 +7,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"wakanda-pig/internal/backend/wakanda"
 	"wakanda-pig/internal/widget"
 )
 
@@ -47,7 +48,7 @@ func (wb *Workbench) modelMenu() {
 			page.Set(pickerOverview)
 		}
 		open.Set(!open.Peek())
-	}).Children(func() { ui.Text(wb.model); widget.Icon("chevron", 12) })
+	}).Children(func() { ui.Text(wb.modelLabel); widget.Icon("chevron", 12) })
 	ui.Popover(trigger, open, func(panel ui.Element) {
 		panel.Label("模型与顾问").Style(widget.PopupStyle, s.Width(210))
 		ui.Dynamic(func() {
@@ -55,7 +56,7 @@ func (wb *Workbench) modelMenu() {
 			case pickerOverview:
 				ui.Column().FocusGroup(ui.Vertical).Children(func() {
 					ui.Button("").Label("模型列表").Key("model-list").Style(widget.Plain, widget.PopupRow).FocusRing(false).OnClick(func() { page.Set(pickerModels) }).Children(func() {
-						ui.Text(wb.model)
+						ui.Text(wb.modelLabel)
 						ui.Spacer()
 						widget.Icon("right", 10)
 					})
@@ -133,9 +134,84 @@ func (wb *Workbench) upgradeChoice(name string, open *ui.Signal[bool]) {
 	})
 }
 
+func (wb *Workbench) syncModelChoices(state, previous *wakanda.ModelSettings) {
+	if len(state.Providers) == 0 {
+		if previous != nil && len(previous.Providers) > 0 {
+			wb.model.Set("claude-fable-5-2")
+			wb.advisor.Set(noAdvisor)
+		}
+		return
+	}
+	first := ""
+	valid := map[string]bool{}
+	for _, p := range state.Providers {
+		if !p.Enabled {
+			continue
+		}
+		for _, m := range p.Models {
+			if m.Image {
+				continue
+			}
+			id := p.ID + "/" + m.ID
+			if first == "" {
+				first = id
+			}
+			valid[id] = true
+		}
+	}
+	if !valid[wb.model.Peek()] {
+		wb.model.Set(first)
+	}
+	if !valid[wb.advisor.Peek()] {
+		wb.advisor.Set(noAdvisor)
+	}
+}
+
+func (wb *Workbench) modelLabel() string {
+	key := wb.model.Get()
+	state := wb.settings.ModelSettings()
+	if len(state.Providers) == 0 {
+		return key
+	}
+	for _, p := range state.Providers {
+		for _, m := range p.Models {
+			if key == p.ID+"/"+m.ID {
+				return m.Name
+			}
+		}
+	}
+	return "选择模型"
+}
+
 func (wb *Workbench) modelChoices(selected *ui.Signal[string], query string, open *ui.Signal[bool]) {
 	query = strings.ToLower(strings.TrimSpace(query))
 	found := false
+	if providers := wb.settings.ModelSettings().Providers; len(providers) > 0 {
+		for _, p := range providers {
+			if !p.Enabled {
+				continue
+			}
+			group := false
+			for _, m := range p.Models {
+				if m.Image || !strings.Contains(strings.ToLower(p.Name+" "+m.Name+" "+m.ID), query) {
+					continue
+				}
+				if !group {
+					if found {
+						widget.MenuDivider()
+					}
+					ui.Text(p.Name).Style(widget.FontSize(11), s.TextColor(widget.Muted), s.Padding(5, 12), s.SingleLine(true))
+					found, group = true, true
+				}
+				id := p.ID + "/" + m.ID
+				ui.Button("").Label(m.Name).Tooltip(p.Name+" · "+m.ID).Role(ui.RoleMenuItemRadio).Checked(func() bool { return selected.Get() == id }).Style(widget.Plain, widget.PopupRow).FocusRing(false).OnClick(func() { selected.Set(id); open.Set(false) }).Children(func() { widget.ChoiceContent(selected, id, m.Name) })
+			}
+		}
+		if !found {
+			ui.Text("没有可用的对话模型").Style(s.Padding(12), s.TextColor(widget.Muted), widget.FontSize(12))
+		}
+		return
+	}
 	for _, group := range modelGroups {
 		var matches []model
 		for _, m := range group.models {

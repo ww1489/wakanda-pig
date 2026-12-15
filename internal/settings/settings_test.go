@@ -86,19 +86,30 @@ func TestNavigationMatchesMiniMaxCode(t *testing.T) {
 }
 
 func TestVoiceAndModelsPages(t *testing.T) {
-	for _, label := range []string{"语音", "模型"} {
-		t.Run(label, func(t *testing.T) {
-			_, tt := setup(t)
-			click(t, tt, label)
-			texts := tt.Texts()
-			i := slices.Index(texts, "设置页面标题")
-			if i < 0 || i+1 >= len(texts) || texts[i+1] != label {
-				t.Fatalf("page title must be %q, got texts %v", label, texts)
-			}
-			if !tt.HasExactText("该设置页面暂未添加内容。") || tt.HasExactText("页面偏好") {
-				t.Fatal("voice and models pages must remain placeholders")
-			}
-		})
+	t.Setenv("WAKANDA_PIG_CONFIG_DIR", t.TempDir())
+	st, tt := setup(t)
+	click(t, tt, "语音")
+	if !tt.HasExactText("该设置页面暂未添加内容。") || tt.HasExactText("页面偏好") {
+		t.Fatal("voice page should remain a placeholder")
+	}
+	click(t, tt, "模型")
+	waitModels(t, tt, func() bool { return !st.models.loading.Peek() })
+	for _, label := range []string{"模型配置", "从其他工具导入", "添加服务", "还没有添加 AI 服务", "更新模型目录", "生图模型"} {
+		if !tt.HasExactText(label) {
+			t.Errorf("missing %s", label)
+		}
+	}
+	if tt.HasExactText("AI 服务") || tt.HasExactText("0") {
+		t.Error("unexpected service heading or count")
+	}
+	title, _ := tt.Find("设置页面标题")
+	add, _ := tt.Find("添加服务")
+	empty, _ := tt.Find("还没有添加 AI 服务")
+	if title.Center().Y != add.Center().Y || (title.X+add.X+add.W)/2 != empty.Center().X {
+		t.Errorf("model header does not align with the service card: title=%v add=%v empty=%v", title, add, empty)
+	}
+	if tt.HasExactText("该设置页面暂未添加内容。") {
+		t.Fatal("models page still shows the placeholder")
 	}
 }
 

@@ -9,6 +9,10 @@ func svg(body string) *ui.SVG {
 }
 
 var icons = map[string]*ui.SVG{
+	"download":    svg(`<path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>`),
+	"refresh":     svg(`<path d="M20 4v6h-6M4 20v-6h6M4 9a8.5 8.5 0 0 1 15.5-1L20 10M4 14l.5 2A8.5 8.5 0 0 0 20 15"/>`),
+	"up":          svg(`<path d="m6 15 6-6 6 6"/>`),
+	"more":        svg(`<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>`),
 	"plus":        svg(`<path d="M12 5v14M5 12h14"/>`),
 	"new":         svg(`<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>`),
 	"sidebar":     svg(`<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>`),
